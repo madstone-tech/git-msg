@@ -9,8 +9,12 @@ import (
 // StopFunc stops a running spinner when called.
 type StopFunc func()
 
-// Spinner starts a non-blocking spinner writing to stderr and returns a stop function.
+// Spinner starts a non-blocking spinner on stderr and returns a stop function.
+// It writes nothing when stderr is not a terminal (pipes, CI logs).
 func Spinner(label string) StopFunc {
+	if !IsTerminal(os.Stderr) {
+		return func() {}
+	}
 	done := make(chan struct{})
 	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 	go func() {

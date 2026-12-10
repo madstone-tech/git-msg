@@ -2,7 +2,12 @@ package cmd_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/madstone-tech/git-msg/cmd"
@@ -154,5 +159,116 @@ func TestRun_HookMode_WritesFile(t *testing.T) {
 	fc := opts.Git.(*git.FakeClient)
 	if fc.CommittedMsg != "" {
 		t.Errorf("expected no git commit in hook mode, got: %q", fc.CommittedMsg)
+	}
+}
+
+// captureStdout returns everything fn writes to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	fn()
+	w.Close()
+	return <-done
+}
+
+func abortedReview(string) (ui.ReviewResult, error) {
+	return ui.ReviewResult{}, fmt.Errorf("%w: input ended", ui.ErrAborted)
+}
+
+// FR-001: review EOF in hook mode is an abort: exit-130 error, no hook file.
+func TestRun_ReviewAborted_HookMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
+	opts := defaultOpts()
+	opts.HookMode = true
+	opts.HookMsgFile = path
+	opts.ReviewFunc = abortedReview
+
+	var err error
+	out := captureStdout(t, func() { err = cmd.Run(context.Background(), opts) })
+	if !errors.Is(err, cmd.ErrUserAborted) {
+		t.Fatalf("want ErrUserAborted, got %v", err)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("hook message file must not exist after abort, stat err: %v", statErr)
+	}
+	if out != "" {
+		t.Errorf("hook mode must print nothing on abort, got %q", out)
+	}
+}
+
+// FR-001: review EOF in normal mode prints the message, never commits.
+func TestRun_ReviewAborted_NormalMode(t *testing.T) {
+	opts := defaultOpts()
+	opts.ReviewFunc = abortedReview
+
+	var err error
+	out := captureStdout(t, func() { err = cmd.Run(context.Background(), opts) })
+	if !errors.Is(err, cmd.ErrUserAborted) {
+		t.Fatalf("want ErrUserAborted, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "nothing committed") {
+		t.Errorf("abort error must say nothing was committed, got %q", err)
+	}
+	if !strings.Contains(out, "feat: add feature") {
+		t.Errorf("generated message must be printed, got %q", out)
+	}
+	if fc := opts.Git.(*git.FakeClient); fc.CommittedMsg != "" {
+		t.Errorf("no commit expected, got %q", fc.CommittedMsg)
+	}
+}
+
+// FR-004/FR-005: failures return a non-abort error with a remediation line.
+func TestRun_ErrorPaths(t *testing.T) {
+	cases := map[string]func(*cmd.GenerateOptions){
+		"provider fails": func(o *cmd.GenerateOptions) {
+			o.LLM = &llm.FakeProvider{Err: errors.New("connection refused")}
+		},
+		"template missing": func(o *cmd.GenerateOptions) { o.Templates = prompt.NewFakeTemplateStore() },
+		"nothing staged": func(o *cmd.GenerateOptions) {
+			o.Git = &git.FakeClient{DiffErr: git.ErrNoStagedChanges}
+		},
+		"config missing": func(o *cmd.GenerateOptions) {
+			o.Cfg = nil
+			o.Config = &config.FakeStore{LoadErr: config.ErrNoConfig}
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			opts := defaultOpts()
+			opts.DryRun = true
+			mutate(&opts)
+			err := cmd.Run(context.Background(), opts)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if errors.Is(err, cmd.ErrUserAborted) {
+				t.Errorf("failure must not be reported as an abort: %v", err)
+			}
+			if !strings.Contains(err.Error(), "→") {
+				t.Errorf("error must carry a remediation line, got %q", err)
+			}
+		})
+	}
+}
+
+// FR-006: the missing-config remediation names the setup command.
+func TestRun_MissingConfig_NamesSetup(t *testing.T) {
+	opts := defaultOpts()
+	opts.Cfg = nil
+	opts.Config = &config.FakeStore{LoadErr: config.ErrNoConfig}
+	err := cmd.Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "git-msg setup") {
+		t.Fatalf("want remediation naming git-msg setup, got %v", err)
 	}
 }

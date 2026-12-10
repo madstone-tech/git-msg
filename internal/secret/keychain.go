@@ -30,8 +30,8 @@ func (k KeychainStore) Get(provider string) (string, error) {
 		return val, nil
 	}
 
-	return "", fmt.Errorf("%w for provider %q\n  → set via: git-msg config set provider.name %s && git-msg hook install\n  → or export %s=<your-key>",
-		ErrNoCredential, provider, provider, envKey)
+	return "", fmt.Errorf("%w for provider %q\n  → run: git-msg setup\n  → or export %s=<your-key>",
+		ErrNoCredential, provider, envKey)
 }
 
 func (k KeychainStore) Set(provider, key string) error {

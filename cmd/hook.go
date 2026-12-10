@@ -26,8 +26,17 @@ func InstallHook(ctx context.Context, opts HookOptions) error {
 	return nil
 }
 
-// UninstallHook removes the prepare-commit-msg hook.
+// UninstallHook removes the prepare-commit-msg hook. A missing hook is not
+// an error: the requested end state already holds.
 func UninstallHook(ctx context.Context, opts HookOptions) error {
+	installed, err := opts.Manager.IsInstalled(opts.Global)
+	if err != nil {
+		return fmt.Errorf("hook uninstall failed\n  → %w", err)
+	}
+	if !installed {
+		fmt.Println("Hook not installed.")
+		return nil
+	}
 	if err := opts.Manager.Uninstall(opts.Global); err != nil {
 		return fmt.Errorf("hook uninstall failed\n  → %w", err)
 	}

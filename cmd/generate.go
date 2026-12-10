@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -49,7 +50,7 @@ func Run(ctx context.Context, opts GenerateOptions) error {
 		var err error
 		cfg, err = opts.Config.Load()
 		if err != nil {
-			return fmt.Errorf("could not load config\n  → run git-msg to complete first-run setup: %w", err)
+			return fmt.Errorf("could not load config: %w\n  → run git-msg setup to configure a provider", err)
 		}
 	}
 
@@ -127,6 +128,13 @@ func Run(ctx context.Context, opts GenerateOptions) error {
 		reviewFn = ui.Review
 	}
 	result, err := reviewFn(rawMessage)
+	if errors.Is(err, ui.ErrAborted) {
+		if opts.HookMode {
+			return fmt.Errorf("%w — no commit message written", ErrUserAborted)
+		}
+		fmt.Println(rawMessage) // give the user the text they did not commit
+		return fmt.Errorf("%w — nothing committed", ErrUserAborted)
+	}
 	if err != nil {
 		return err
 	}

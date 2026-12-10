@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 )
 
 // DefaultModelFor returns the canonical default model for a given provider.
@@ -61,49 +64,56 @@ type SetupResult struct {
 	APIKey string
 }
 
-// RunSetupWizard runs the first-run TUI wizard and returns the collected values.
+// RunSetupWizard runs the setup TUI wizard and returns the collected values.
+// defaults pre-fill the provider and model; the zero value means first run.
 // It performs no I/O against config files or the keychain — that is the
 // caller's responsibility.
 // Returns ErrWizardAborted if the user quits without completing setup.
-func RunSetupWizard() (SetupResult, error) {
+func RunSetupWizard(defaults SetupResult) (SetupResult, error) {
+	title := "git-msg — first-run setup"
+	if defaults.Provider != "" {
+		title = "git-msg — setup"
+	}
 	fmt.Println()
-	fmt.Println("  git-msg — first-run setup")
-	fmt.Println("  ─────────────────────────")
+	fmt.Println("  " + title)
+	fmt.Println("  " + strings.Repeat("─", utf8.RuneCountInString(title)))
 	fmt.Println()
 
-	provider, err := pickProvider()
+	provider, err := pickProvider(defaults.Provider)
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
-			return SetupResult{}, ErrWizardAborted
-		}
-		return SetupResult{}, err
+		return SetupResult{}, wizardErr(err)
 	}
 
-	model, err := pickModel(provider)
+	current := ""
+	if provider == defaults.Provider {
+		current = defaults.Model
+	}
+	model, err := pickModel(provider, current)
 	if err != nil {
-		if errors.Is(err, huh.ErrUserAborted) {
-			return SetupResult{}, ErrWizardAborted
-		}
-		return SetupResult{}, err
+		return SetupResult{}, wizardErr(err)
 	}
 
 	var apiKey string
 	if provider != "ollama" {
-		apiKey, err = pickAPIKey(provider)
+		apiKey, err = pickAPIKey(provider, defaults.Provider != "")
 		if err != nil {
-			if errors.Is(err, huh.ErrUserAborted) {
-				return SetupResult{}, ErrWizardAborted
-			}
-			return SetupResult{}, err
+			return SetupResult{}, wizardErr(err)
 		}
 	}
 
 	return SetupResult{Provider: provider, Model: model, APIKey: apiKey}, nil
 }
 
-func pickProvider() (string, error) {
-	var provider string
-	err := huh.NewForm(
+func wizardErr(err error) error {
+	if errors.Is(err, ErrAborted) {
+		return ErrWizardAborted
+	}
+	return err
+}
+
+func pickProvider(current string) (string, error) {
+	provider := current
+	err := runForm(huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Select LLM provider").
@@ -115,53 +125,60 @@ func pickProvider() (string, error) {
 				).
 				Value(&provider),
 		),
-	).Run()
+	))
 	return provider, err
 }
 
-func pickModel(provider string) (string, error) {
+// pickModel asks for the model; current, if set, pre-fills the answer.
+func pickModel(provider, current string) (string, error) {
 	if provider == "ollama" {
-		return pickOllamaModel()
+		return pickOllamaModel(current)
 	}
-	model := DefaultModelFor(provider)
-	err := huh.NewForm(
+	model := cmp.Or(current, DefaultModelFor(provider))
+	err := runForm(huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().
 				Title(fmt.Sprintf("Model name (%s)", provider)).
-				Description(fmt.Sprintf("Default: %s", model)).
+				Description(fmt.Sprintf("Default: %s", DefaultModelFor(provider))).
 				Value(&model),
 		),
-	).Run()
+	))
 	return model, err
 }
 
-func pickAPIKey(provider string) (string, error) {
+// pickAPIKey asks for the key. On reconfiguration an empty answer keeps the
+// stored key, because the caller only stores non-empty keys.
+func pickAPIKey(provider string, reconfigure bool) (string, error) {
+	description := "Stored in system keychain — never written to disk"
+	if reconfigure {
+		description = "Stored in system keychain — leave empty to keep the stored key"
+	}
 	var apiKey string
-	err := huh.NewForm(
+	err := runForm(huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().
 				Title(fmt.Sprintf("%s API key", provider)).
-				Description("Stored in system keychain — never written to disk").
+				Description(description).
 				EchoMode(huh.EchoModePassword).
 				Value(&apiKey),
 		),
-	).Run()
+	))
 	return apiKey, err
 }
 
-func pickOllamaModel() (string, error) {
+func pickOllamaModel(current string) (string, error) {
 	models := ListOllamaModels()
 
 	if len(models) == 0 {
-		model := DefaultModelFor("ollama")
-		err := huh.NewForm(
+		model := cmp.Or(current, DefaultModelFor("ollama"))
+		err := runForm(huh.NewForm(
 			huh.NewGroup(
 				huh.NewInput().
 					Title("Ollama model name").
 					Description("Could not reach Ollama — enter a model name manually").
 					Value(&model),
 			),
-		).Run()
+		))
 		return model, err
 	}
 
@@ -170,7 +187,10 @@ func pickOllamaModel() (string, error) {
 		opts[i] = huh.NewOption(m, m)
 	}
 	model := models[0]
-	err := huh.NewForm(
+	if slices.Contains(models, current) {
+		model = current
+	}
+	err := runForm(huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Select Ollama model").
@@ -178,6 +198,6 @@ func pickOllamaModel() (string, error) {
 				Options(opts...).
 				Value(&model),
 		),
-	).Run()
+	))
 	return model, err
 }

@@ -147,13 +147,11 @@ homebrew_casks:
     homepage: "https://github.com/madstone-tech/git-msg"
     description: "AI-assisted git commit message generator with multi-provider LLM support"
     license: "MIT"
-    url:
-      verified: "github.com/madstone-tech/git-msg"
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/git-msg"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/git-msg"]
           end
 
 announce:
