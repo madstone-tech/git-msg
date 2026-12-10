@@ -25,12 +25,16 @@ func newRootCmd(cfgStore config.Store, secrets secret.SecretStore) *cobra.Comman
 		Short: "AI-assisted git commit message generator",
 		// Version is set via -ldflags; expose it here so --version works.
 		Version: Version,
+		// main prints the error once; usage text on errors is noise.
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		// PersistentPreRunE runs before every subcommand's RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Name() == "help" || cmd.Name() == "version" {
+			switch cmd.Name() {
+			case "help", "version", "setup": // setup runs the wizard itself
 				return nil
 			}
-			cfg, err := EnsureConfig(cmd.Context(), cfgStore, secrets)
+			cfg, err := EnsureConfig(cmd.Context(), cfgStore, secrets, nil)
 			if err != nil {
 				return err
 			}
@@ -43,6 +47,7 @@ func newRootCmd(cfgStore config.Store, secrets secret.SecretStore) *cobra.Comman
 
 	root.AddCommand(
 		NewGenerateCmd(),
+		NewSetupCmd(cfgStore, secrets),
 		NewConfigCmd(cfgStore),
 		NewPromptCmd(),
 		NewHookCmd(),

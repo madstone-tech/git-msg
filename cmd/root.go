@@ -48,10 +48,17 @@ func SecretsFromContext(ctx context.Context) (secret.SecretStore, bool) {
 	return s, ok
 }
 
+// ErrUserAborted marks a run that the user stopped. main maps it to exit
+// status 130 so that scripts can tell an abort from a failure (exit 1).
+var ErrUserAborted = errors.New("aborted")
+
+// WizardFunc collects setup values. defaults pre-fill the wizard; the zero
+// value means first run.
+type WizardFunc func(defaults ui.SetupResult) (ui.SetupResult, error)
+
 // EnsureConfig loads config, running the first-run wizard if none exists.
-// When the wizard completes, EnsureConfig persists the config and stores the
-// credential — the ui layer returns plain values and has no side-effects.
-func EnsureConfig(ctx context.Context, cfgStore config.Store, secrets secret.SecretStore) (config.Config, error) {
+// A nil wizard means ui.RunSetupWizard.
+func EnsureConfig(ctx context.Context, cfgStore config.Store, secrets secret.SecretStore, wizard WizardFunc) (config.Config, error) {
 	cfg, err := cfgStore.Load()
 	if err == nil {
 		return cfg, nil
@@ -59,31 +66,35 @@ func EnsureConfig(ctx context.Context, cfgStore config.Store, secrets secret.Sec
 	if !errors.Is(err, config.ErrNoConfig) {
 		return config.Config{}, err
 	}
+	return runWizard(cfgStore, secrets, wizard, config.DefaultConfig(), ui.SetupResult{})
+}
 
-	// First run: collect values via wizard (no I/O in ui layer).
-	result, err := ui.RunSetupWizard()
+// runWizard collects values via the wizard, then stores the credential and
+// saves base with the chosen provider and model. The ui layer has no side
+// effects, so a cancelled wizard persists nothing.
+func runWizard(cfgStore config.Store, secrets secret.SecretStore, wizard WizardFunc, base config.Config, defaults ui.SetupResult) (config.Config, error) {
+	if wizard == nil {
+		wizard = ui.RunSetupWizard
+	}
+	result, err := wizard(defaults)
+	if errors.Is(err, ui.ErrWizardAborted) {
+		return config.Config{}, fmt.Errorf("%w — setup cancelled, run git-msg setup to configure", ErrUserAborted)
+	}
 	if err != nil {
-		if errors.Is(err, ui.ErrWizardAborted) {
-			return config.Config{}, fmt.Errorf("setup cancelled — run git-msg again to configure")
-		}
 		return config.Config{}, err
 	}
 
-	// Persist credential (application layer responsibility).
 	if result.APIKey != "" {
 		if err := secrets.Set(result.Provider, result.APIKey); err != nil {
 			return config.Config{}, fmt.Errorf("storing API key: %w", err)
 		}
 	}
-
-	// Persist config (application layer responsibility).
-	cfg = config.DefaultConfig()
-	cfg.Provider.Name = result.Provider
-	cfg.Provider.Model = result.Model
-	if err := cfgStore.Save(cfg); err != nil {
+	base.Provider.Name = result.Provider
+	base.Provider.Model = result.Model
+	if err := cfgStore.Save(base); err != nil {
 		return config.Config{}, fmt.Errorf("saving config: %w", err)
 	}
 
 	fmt.Printf("\n  Config saved. Provider: %s  Model: %s\n\n", result.Provider, result.Model)
-	return cfg, nil
+	return base, nil
 }

@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 )
 
 // ReviewAction represents the user's choice in the review UI.
@@ -25,9 +25,11 @@ type ReviewResult struct {
 }
 
 // Review presents the commit message review TUI and returns the user's decision.
+// It returns ErrAborted when the user stops the review without choosing,
+// for example at end of input or when stdin is not a terminal.
 func Review(message string) (ReviewResult, error) {
 	var action string
-	err := huh.NewForm(
+	err := runForm(huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Generated commit message:").
@@ -40,7 +42,7 @@ func Review(message string) (ReviewResult, error) {
 				).
 				Value(&action),
 		),
-	).Run()
+	))
 	if err != nil {
 		return ReviewResult{}, err
 	}
@@ -50,36 +52,34 @@ func Review(message string) (ReviewResult, error) {
 		return ReviewResult{Action: ActionConfirm, Message: message}, nil
 
 	case "edit":
-		edited := message
-		err := huh.NewForm(
-			huh.NewGroup(
-				huh.NewText().
-					Title("Edit commit message").
-					Value(&edited),
-			),
-		).Run()
+		edited, err := editInline(message)
 		if err != nil {
 			return ReviewResult{}, err
 		}
-		return ReviewResult{Action: ActionEditInline, Message: strings.TrimSpace(edited)}, nil
+		return ReviewResult{Action: ActionEditInline, Message: edited}, nil
 
 	case "editor":
 		result, err := OpenInEditor(message)
-		if err != nil {
-			// Fallback: inline edit with warning
-			fmt.Fprintln(os.Stderr, "Warning: $EDITOR not set or failed, falling back to inline edit")
-			edited := message
-			_ = huh.NewForm(
-				huh.NewGroup(
-					huh.NewText().Title("Edit commit message").Value(&edited),
-				),
-			).Run()
-			return ReviewResult{Action: ActionEditInline, Message: strings.TrimSpace(edited)}, nil
+		if err == nil {
+			return ReviewResult{Action: ActionOpenEditor, Message: result}, nil
 		}
-		return ReviewResult{Action: ActionOpenEditor, Message: result}, nil
-
-	case "abort":
-		return ReviewResult{Action: ActionAbort}, nil
+		fmt.Fprintln(os.Stderr, "Warning: $EDITOR not set or failed, falling back to inline edit")
+		edited, err := editInline(message)
+		if err != nil {
+			return ReviewResult{}, err
+		}
+		return ReviewResult{Action: ActionEditInline, Message: edited}, nil
 	}
 	return ReviewResult{Action: ActionAbort}, nil
+}
+
+// editInline lets the user edit message in a text field.
+func editInline(message string) (string, error) {
+	edited := message
+	err := runForm(huh.NewForm(
+		huh.NewGroup(
+			huh.NewText().Title("Edit commit message").Value(&edited),
+		),
+	))
+	return strings.TrimSpace(edited), err
 }

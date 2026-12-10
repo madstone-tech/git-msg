@@ -60,8 +60,27 @@ git-msg generate --template jira
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success, or user aborted (no commit was made) |
+| `0` | Success, or you selected **Abort** in the review (no commit was made) |
 | `1` | Error (no staged changes, provider failure, config missing) |
+| `130` | Review stopped without an answer: end of input (Ctrl-D), interrupt (Ctrl-C), or no interactive terminal. No commit is made. Outside hook mode, the generated message is printed so that you can copy it |
+
+The progress spinner is shown only when stderr is a terminal.
+
+---
+
+## `git-msg setup`
+
+Run the setup wizard: choose a provider, a model, and an API key. The API key
+is stored in the system keychain.
+
+```sh
+git-msg setup
+```
+
+When a configuration exists, the wizard starts from the current provider and
+model, and keeps all other settings. Leave the API key empty to keep the stored
+key. If you cancel the wizard (Ctrl-C, Ctrl-D, or no interactive terminal),
+nothing is saved and the command exits 130.
 
 ---
 
@@ -210,7 +229,8 @@ git-msg hook uninstall [--global]
 | --- | --- |
 | `--global` | Remove from the global hooks path |
 
-Exits 0 if the hook file does not exist.
+If the hook is not installed, the command prints `Hook not installed.` and
+exits 0.
 
 ---
 
